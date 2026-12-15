@@ -41,7 +41,21 @@ public final class ActionLib {
 	private ActionLib() {
 	}
 
+	/**
+	 * One click. With no screen open it is a key click (the game handles it in its next tick). With any screen open (inventory, chat, a KCoder window ...)
+	 * the game ignores the use / attack keys, so the click is done directly, the same code a real click runs.
+	 */
 	private static void click(KeyMapping key) {
+		var mc = G.mc();
+		if (mc.gui.screen() != null && mc.player != null && mc.gameMode != null && (key == mc.options.keyUse || key == mc.options.keyAttack)) {
+			var access = (khoa.script.client.mixin.MinecraftAccess) mc;
+			if (key == mc.options.keyUse) {
+				access.khoa$startUseItem();
+			} else {
+				access.khoa$startAttack();
+			}
+			return;
+		}
 		KeyMappingAccess acc = (KeyMappingAccess) key;
 		acc.khoa$setClickCount(acc.khoa$getClickCount() + 1);
 	}

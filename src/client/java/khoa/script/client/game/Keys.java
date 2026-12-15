@@ -123,4 +123,19 @@ public final class Keys {
 	public static boolean altDown() {
 		return InputConstants.isKeyDown(InputConstants.KEY_LALT) || InputConstants.isKeyDown(InputConstants.KEY_RALT);
 	}
+
+	/** Ctrl, Shift, Alt and Super keys (left or right): they are reported as modifier flags, not as "other keys". */
+	public static boolean isModifierCode(int code) {
+		return code >= 340 && code <= 347;
+	}
+
+	/** True when any non-modifier keyboard key other than {@code except} is physically down right now. */
+	public static boolean anyKeyDownExcept(int except) {
+		for (int code : CODES.values()) {
+			if (code != except && !isModifierCode(code) && code > 0 && InputConstants.isKeyDown(code)) {
+				return true;
+			}
+		}
+		return false;
+	}
 }

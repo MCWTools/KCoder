@@ -95,12 +95,14 @@ public final class ScriptRuntime {
 		DataLib.register();
 		InfoLib.register();
 		khoa.script.client.game.ChatLib.register();
+		khoa.script.client.game.RemoteLib.register();
 		khoa.script.client.game.ChatPrompt.register();
 		khoa.script.client.game.MotionLib.register();
 		khoa.script.client.game.PacketLib.register();
 		khoa.script.client.game.CommandLib.register();
 		khoa.script.client.game.PackLib.register();
 		khoa.script.client.game.CraftLib.register();
+		DebugMode.register();
 		khoa.script.client.ui.UiLib.register();
 		khoa.script.client.game.RaycastLib.register();
 		khoa.script.client.game.HitboxLib.register();
@@ -111,9 +113,9 @@ public final class ScriptRuntime {
 
 	private static void registerEvents() {
 		Registry r = Registry.get();
-		r.event("on_key_press", "A keyboard key or mouse button went down (key spec such as \"G\" or \"ctrl+G\").", List.of("key"),
+		r.event("on_key_press", "A keyboard key or mouse button went down (key spec such as \"G\" or \"ctrl+G\"). Second argument strict (default false): false fires whenever that key goes down, even while other keys or modifiers are held; true fires only for exactly that key with exactly the modifiers written in the spec (\"ctrl+N\") and no other key or mouse button held: on_key_press(\"N\", true):", List.of("key", "strict"),
 			Map.of("key", "string"), (f, d) -> keyMatches(f, d));
-		r.event("on_key_release", "A keyboard key or mouse button went up.", List.of("key"), Map.of("key", "string"), (f, d) -> keyMatches(f, d));
+		r.event("on_key_release", "A keyboard key or mouse button went up. Same strict argument as on_key_press.", List.of("key", "strict"), Map.of("key", "string"), (f, d) -> keyMatches(f, d));
 		r.event("on_mouse_press", "A mouse button went down (MOUSE_LEFT ...).", List.of("button"), Map.of("button", "string"),
 			(f, d) -> f.isEmpty() || Keys.isMouseName(String.valueOf(d.get("button"))) && String.valueOf(f.get(0)).equalsIgnoreCase(String.valueOf(d.get("button"))));
 		r.event("on_key_hold", "A key stayed down long enough: on_key_hold(\"G\", 1.5) runs once after 1.5 seconds of holding G; letting go resets it.", List.of("key", "seconds"),
@@ -122,6 +124,8 @@ public final class ScriptRuntime {
 		r.event("on_chat", "A chat message arrived.", List.of(), Map.of("message", "string"), null);
 		r.event("chat_detection", "Watches chat from now on: chat_detection(\"not safe\", 30): runs for every message that contains that text (any letter case), until 30 seconds are over (leave the time out to watch until the script stops). Gives message. Name it with chat_detection(\"text\", 30):arg(msg):", List.of("text", "seconds"),
 			Map.of("message", "string"), (f, d) -> !f.isEmpty() && String.valueOf(d.get("message")).toLowerCase(java.util.Locale.ROOT).contains(String.valueOf(f.get(0)).toLowerCase(java.util.Locale.ROOT))).skipIfBusy = false;
+		r.event("on_remote_call", "Another game window on this computer ran local_call(id, msg). Gives call (call.id, call.msg), also id and msg alone.", List.of(),
+			Map.of("call", "any", "id", "any", "msg", "string"), null).skipIfBusy = false;
 		r.event("on_damage", "Your health went down.", List.of(), Map.of("amount", "number", "health", "number"), null);
 		r.event("on_join", "You joined a world or server.", List.of(), Map.of(), null);
 		r.event("on_leave", "You left the world or server.", List.of(), Map.of(), null);
@@ -136,10 +140,26 @@ public final class ScriptRuntime {
 		Keys.Spec s = Keys.parse(String.valueOf(f.get(0)));
 		String k = String.valueOf(d.get("key"));
 		boolean mouse = Keys.isMouseName(k);
-		return s.mouse() == mouse && s.code() == (mouse ? Keys.mouseButton(k) : Keys.keyCode(k))
-			&& s.ctrl() == Boolean.TRUE.equals(d.get("ctrl"))
-			&& s.shift() == Boolean.TRUE.equals(d.get("shift"))
-			&& s.alt() == Boolean.TRUE.equals(d.get("alt"));
+		return specMatches(s, f.size() > 1 && Boolean.TRUE.equals(f.get(1)), mouse, mouse ? Keys.mouseButton(k) : Keys.keyCode(k),
+			Boolean.TRUE.equals(d.get("ctrl")), Boolean.TRUE.equals(d.get("shift")), Boolean.TRUE.equals(d.get("alt")), Boolean.TRUE.equals(d.get("held_other")));
+	}
+
+	/**
+	 * Loose (default): the key must match and every modifier written in the spec must be down; anything else held is ignored.
+	 * Strict: the modifiers must be exactly the ones in the spec and no other key / mouse button may be held. A modifier key used as the
+	 * hotkey itself (LSHIFT) is not compared with the modifier flags.
+	 */
+	private static boolean specMatches(Keys.Spec s, boolean strict, boolean mouse, int code, boolean ctrl, boolean shift, boolean alt, boolean heldOther) {
+		if (s.mouse() != mouse || s.code() != code) {
+			return false;
+		}
+		if (!mouse && Keys.isModifierCode(code)) {
+			return !strict || !heldOther;
+		}
+		if (strict) {
+			return s.ctrl() == ctrl && s.shift() == shift && s.alt() == alt && !heldOther;
+		}
+		return (!s.ctrl() || ctrl) && (!s.shift() || shift) && (!s.alt() || alt);
 	}
 
 	/** Client tick: pumps scripts, detects keys, damage, join/leave, screens. */
@@ -272,16 +292,28 @@ public final class ScriptRuntime {
 	/** Keys / buttons whose press a script claimed; their release (and key repeat) is swallowed too. */
 	private static final Set<Integer> CLAIMED_KEYS = new HashSet<>();
 	private static final Set<Integer> CLAIMED_BUTTONS = new HashSet<>();
+	/** Mouse buttons currently down (tracked from the button events; the keyboard is polled instead). */
+	private static final Set<Integer> HELD_BUTTONS = new HashSet<>();
+
+	/** True when some key or mouse button other than the given one is down (modifier keys do not count: they are compared as flags). Used by strict hotkeys. */
+	private static boolean otherInputHeld(int code, boolean mouse) {
+		for (int b : HELD_BUTTONS) {
+			if (!mouse || b != code) {
+				return true;
+			}
+		}
+		return Keys.anyKeyDownExcept(mouse ? -1 : code);
+	}
 
 	/** True if a running script has a key handler whose key spec equals this key + modifiers (handlers without a key spec never claim). */
-	private static boolean claims(boolean mouse, int code, boolean ctrl, boolean shift, boolean alt) {
+	private static boolean claims(boolean mouse, int code, boolean ctrl, boolean shift, boolean alt, boolean heldOther) {
 		for (var h : engine().events.list(null)) {
 			if (h.session.stopped || h.filters.isEmpty() || !(h.event.equals("on_key_press") || h.event.equals("on_key_release"))) {
 				continue;
 			}
 			try {
 				Keys.Spec s = Keys.parse(String.valueOf(h.filters.get(0)));
-				if (s.mouse() == mouse && s.code() == code && s.ctrl() == ctrl && s.shift() == shift && s.alt() == alt) {
+				if (specMatches(s, h.filters.size() > 1 && Boolean.TRUE.equals(h.filters.get(1)), mouse, code, ctrl, shift, alt, heldOther)) {
 					return true;
 				}
 			} catch (RuntimeException ignored) {
@@ -291,9 +323,10 @@ public final class ScriptRuntime {
 		return false;
 	}
 
-	private static void fireKey(String event, String key, boolean ctrl, boolean shift, boolean alt) {
+	private static void fireKey(String event, String key, boolean ctrl, boolean shift, boolean alt, boolean heldOther) {
 		Map<String, Object> d = new LinkedHashMap<>();
 		d.put("key", key);
+		d.put("held_other", heldOther);
 		d.put("ctrl", ctrl);
 		d.put("shift", shift);
 		d.put("alt", alt);
@@ -314,11 +347,11 @@ public final class ScriptRuntime {
 		Minecraft mc = Minecraft.getInstance();
 		if (action == 0) {
 			if (CLAIMED_KEYS.remove(key)) {
-				fireKey("on_key_release", Keys.keyName(key), ctrl, shift, alt);
+				fireKey("on_key_release", Keys.keyName(key), ctrl, shift, alt, otherInputHeld(key, false));
 				return true;
 			}
 			if (keysReachScripts(mc) && mc.player != null) {
-				fireKey("on_key_release", Keys.keyName(key), ctrl, shift, alt);
+				fireKey("on_key_release", Keys.keyName(key), ctrl, shift, alt, otherInputHeld(key, false));
 			}
 			return false;
 		}
@@ -328,11 +361,12 @@ public final class ScriptRuntime {
 		if (action == 2) {
 			return CLAIMED_KEYS.contains(key);
 		}
-		boolean claimed = claims(false, key, ctrl, shift, alt);
+		boolean heldOther = otherInputHeld(key, false);
+		boolean claimed = claims(false, key, ctrl, shift, alt, heldOther);
 		if (claimed) {
 			CLAIMED_KEYS.add(key);
 		}
-		fireKey("on_key_press", Keys.keyName(key), ctrl, shift, alt);
+		fireKey("on_key_press", Keys.keyName(key), ctrl, shift, alt, heldOther);
 		return claimed;
 	}
 
@@ -340,24 +374,36 @@ public final class ScriptRuntime {
 	public static boolean onMouse(int action, int button, boolean ctrl, boolean shift, boolean alt) {
 		Minecraft mc = Minecraft.getInstance();
 		if (action == 0) {
+			HELD_BUTTONS.remove(button);
 			if (CLAIMED_BUTTONS.remove(button)) {
-				fireKey("on_key_release", Keys.mouseName(button), ctrl, shift, alt);
+				fireKey("on_key_release", Keys.mouseName(button), ctrl, shift, alt, otherInputHeld(button, true));
 				return true;
 			}
 			return false;
 		}
+		HELD_BUTTONS.add(button);
 		if (mc.gui.screen() != null || mc.player == null || !mc.mouseHandler.isMouseGrabbed()) {
 			return false;
 		}
-		boolean claimed = claims(true, button, ctrl, shift, alt);
+		boolean heldOther = otherInputHeld(button, true);
+		boolean claimed = claims(true, button, ctrl, shift, alt, heldOther);
 		if (claimed) {
 			CLAIMED_BUTTONS.add(button);
 		}
-		fireKey("on_key_press", Keys.mouseName(button), ctrl, shift, alt);
+		fireKey("on_key_press", Keys.mouseName(button), ctrl, shift, alt, heldOther);
 		Map<String, Object> d = new LinkedHashMap<>();
 		d.put("button", Keys.mouseName(button));
 		engine().events.fire("on_mouse_press", d);
 		return claimed;
+	}
+
+	/** Entry of local_call from another game window (client thread). */
+	public static void onRemoteCall(Object id, String msg, Map<Object, Object> call) {
+		Map<String, Object> d = new LinkedHashMap<>();
+		d.put("call", call);
+		d.put("id", id);
+		d.put("msg", msg);
+		engine().events.fire("on_remote_call", d);
 	}
 
 	/** Chat hook entry. */

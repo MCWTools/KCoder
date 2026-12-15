@@ -29,6 +29,8 @@ public class KhoaScriptClient implements ClientModInitializer {
 		ScriptRuntime.registerApi();
 		khoa.script.client.game.CommandLib.init();
 		khoa.script.client.game.ChatPrompt.init();
+		DebugMode.init();
+		ClientTickEvents.END_CLIENT_TICK.register(DebugMode::tick);
 		net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AFTER_INIT.register((mc, screen, w, h) -> khoa.script.client.ui.UiManager.installOverlay(screen));
 		net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry.addLast(net.minecraft.resources.Identifier.fromNamespaceAndPath("khoascript", "ui"), (g, dt) -> khoa.script.client.ui.UiManager.renderHud(g));
 		ClientTickEvents.END_CLIENT_TICK.register(mc -> {
@@ -47,6 +49,8 @@ public class KhoaScriptClient implements ClientModInitializer {
 				ScriptRuntime.onChat(msg.getString());
 			}
 		});
+		// Player chat (signed or unsigned chat packets, which some servers use for whispers) does not go through GAME.
+		ClientReceiveMessageEvents.CHAT.register((msg, signed, sender, params, time) -> ScriptRuntime.onChat(msg.getString()));
 		ClientPlayConnectionEvents.JOIN.register((handler, sender, mc) -> khoa.script.client.game.ChatLog.onJoin(mc));
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
 			khoa.script.client.game.ChatLog.onLeave(mc);
@@ -114,6 +118,49 @@ public class KhoaScriptClient implements ClientModInitializer {
 						c.getSource().sendFeedback(Component.literal("Stopped"));
 						return 1;
 					})))
+			.then(ClientCommands.literal("debug")
+				.executes(c -> {
+					if (!DebugMode.enabled()) {
+						c.getSource().sendFeedback(Component.literal("KCoder debug mode: false"));
+						return 1;
+					}
+					c.getSource().sendFeedback(Component.literal("KCoder debug mode: true | log: " + Kcd.getBool(DebugMode.LOG, false)
+						+ " | chat log: " + Kcd.getBool(DebugMode.CHAT_LOG, false) + " | file: " + DebugMode.file()));
+					return 1;
+				})
+				.then(ClientCommands.argument("enabled", BoolArgumentType.bool())
+					.executes(c -> {
+						boolean v = BoolArgumentType.getBool(c, "enabled");
+						Kcd.set(DebugMode.DEBUG, Boolean.toString(v));
+						c.getSource().sendFeedback(Component.literal("KCoder debug mode: " + v + (v ? " (crash() and kick() work now; /kcoder debug log|chatlog <true|false>)" : "")));
+						return 1;
+					}))
+				.then(ClientCommands.literal("log")
+					.requires(src -> DebugMode.enabled())
+					.executes(c -> {
+						c.getSource().sendFeedback(Component.literal("KCoder log file: " + Kcd.getBool(DebugMode.LOG, false)));
+						return 1;
+					})
+					.then(ClientCommands.argument("enabled", BoolArgumentType.bool())
+						.executes(c -> {
+							boolean v = BoolArgumentType.getBool(c, "enabled");
+							Kcd.set(DebugMode.LOG, Boolean.toString(v));
+							c.getSource().sendFeedback(Component.literal("KCoder log file (prints, errors): " + v));
+							return 1;
+						})))
+				.then(ClientCommands.literal("chatlog")
+					.requires(src -> DebugMode.enabled())
+					.executes(c -> {
+						c.getSource().sendFeedback(Component.literal("Chat log: " + Kcd.getBool(DebugMode.CHAT_LOG, false)));
+						return 1;
+					})
+					.then(ClientCommands.argument("enabled", BoolArgumentType.bool())
+						.executes(c -> {
+							boolean v = BoolArgumentType.getBool(c, "enabled");
+							Kcd.set(DebugMode.CHAT_LOG, Boolean.toString(v));
+							c.getSource().sendFeedback(Component.literal("Chat log (messages and commands you send): " + v));
+							return 1;
+						}))))
 			.then(ClientCommands.literal("multiplayer")
 				.executes(c -> {
 					c.getSource().sendFeedback(Component.literal("Scripts may act on multiplayer servers: " + Kcd.getBool("allow_multiplayer", false)));
